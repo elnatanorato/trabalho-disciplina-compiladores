@@ -2,7 +2,7 @@ kind Carro
 
 subkind Pequeno specializes Carro
 subkind Grande specializes Carro
-subkind Medio
+subkind Medio specializes Medio
 
 disjoint complete genset Kind_Carro {
     general Carro
@@ -18,3 +18,8 @@ genset Kind_Animal {
     general Animal
     specifics Manifero,Ave
 }
+subkind SubTipoD specializes SubTipoA
+
+subkind SubTipoA specializes SubTipoB
+subkind SubTipoB specializes SubTipoC
+subkind SubTipoC specializes SubTipoA

@@ -120,3 +120,37 @@ def specifics_sterotype(genset_name: str, specifics: list[ast.DeclClass]):
             print(f"{genset_name} no specifcs todos devem ser do mesmo tipo")
             return None
     return stereotype
+
+
+def detect_cycle(project: Project):
+    seen = set()
+    for symbol in project.symbols.values():
+        if symbol.category == "class":
+            search(project, symbol.name, [symbol.name], seen)
+
+
+def search(project: Project, name: str, cycle: list[str], seen: set[str]):
+    if name in seen:
+        return
+    seen.add(name)
+
+    symbol = find_class(project, name)
+
+    if symbol is None:
+        return
+
+    node = cast(ast.DeclClass, symbol.node)
+
+    specializes = node.specializes
+
+    if specializes is None:
+        return
+
+    if specializes in cycle:
+        i = cycle.index(specializes)
+        print(f"ciclo detectado: {' -> '.join(cycle[i:])} -> {specializes}")
+        return
+
+    cycle.append(specializes)
+
+    search(project, specializes, cycle, seen)
