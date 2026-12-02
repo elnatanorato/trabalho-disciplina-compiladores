@@ -58,7 +58,7 @@ def build_summary(project):
         for symbol in symbols:
             node = symbol.node
             if symbol.category == "class":
-                parent = f"; especializa: {node.specializes}" if node.specializes else ""
+                parent = f"; especializa: {', '.join(node.specializes)}" if node.specializes else ""
                 details = f"Estereótipo: {node.stereotype}{parent}"
                 category, name = "Classe", symbol.name
             elif symbol.category == "datatype":
