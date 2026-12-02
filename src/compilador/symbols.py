@@ -154,6 +154,16 @@ class SymbolTable:
             and (external is None or (s.owner is None) == external)
         ]
 
+    def class_specializations(self):
+        """Agrupa as referências de herança de classes pelas chaves de origem."""
+        specializations = {}
+        for reference in self.references:
+            if reference.source.category == "class" and (
+                reference.field == "specializes" or reference.field.startswith("specializes[")
+            ):
+                specializations.setdefault(reference.source.key, []).append(reference)
+        return specializations
+
     # Guarda uma referência pendente e identifica as que representam importações.
     def add_reference(
         self, source, name, field, expected_categories, *, node=None,
@@ -214,11 +224,14 @@ class SymbolTable:
                 symbol = self.add_symbol(node.name, category, package_name, node, file)
                 if symbol is None:
                     continue
-                if node.specializes is not None:
+                if isinstance(node, ast.DeclClass):
+                    for index, name in enumerate(node.specializes):
+                        field = "specializes" if len(node.specializes) == 1 else f"specializes[{index}]"
+                        self.add_reference(symbol, name, field, {"class"})
+                elif node.specializes is not None:
                     self.add_reference(
-                        symbol, node.specializes, "specializes",
-                        {"class"} if category == "class" else TYPE_CATEGORIES,
-                        allow_basic=category == "datatype",
+                        symbol, node.specializes, "specializes", TYPE_CATEGORIES,
+                        allow_basic=True,
                     )
                 # Registra os atributos no escopo da classe ou tipo que os declara.
                 for attribute in node.attributes:
@@ -299,12 +312,8 @@ class SymbolTable:
                 self._resolve_reference(reference)
         return self
 
-    # Prioriza os tipos nativos permitidos, o pacote atual e os imports diretos.
-    def _resolve_reference(self, reference):
-        if reference.allow_basic and reference.name in BASIC_TYPES:
-            reference.basic_type = reference.name
-            return
-
+    def reference_candidates(self, reference):
+        """Lista as declarações do escopo efetivo antes do filtro de categoria."""
         package = reference.source.package
         local = self.lookup(reference.name, package)
         candidates = [s for s in local if s.category in TYPE_CATEGORIES]
@@ -319,7 +328,14 @@ class SymbolTable:
             candidates = [s for s in imported if s.category in TYPE_CATEGORIES]
         if not candidates:
             candidates = local or imported
+        return candidates
 
+    # Prioriza os tipos nativos permitidos, o pacote atual e os imports diretos.
+    def _resolve_reference(self, reference):
+        if reference.allow_basic and reference.name in BASIC_TYPES:
+            reference.basic_type = reference.name
+            return
+        candidates = self.reference_candidates(reference)
         # Só associa um destino quando existe uma única declaração da categoria esperada.
         compatible = [s for s in candidates if s.category in reference.expected_categories]
         if len(compatible) == 1:
@@ -341,7 +357,7 @@ class SymbolTable:
         else:
             self._reference_error(
                 reference, "unresolved_reference",
-                f"Referência '{reference.name}' não encontrada no pacote '{package}' "
+                f"Referência '{reference.name}' não encontrada no pacote '{reference.source.package}' "
                 "nem nos imports diretos.",
                 "Declare o nome, corrija sua grafia ou importe o pacote que o declara.",
             )
