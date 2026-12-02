@@ -1,235 +1,160 @@
-# Tratamento de erros semânticos, coerção e integração
+# Tratamento de Erros Semânticos, Sobrecarga, Coerção e Saídas
 
-- catálogo de erros semânticos e sugestões, com a localização dos símbolos;
-- apresentação de padrões completos, candidatos incompletos e bloqueados;
-- verificação local, parcial, dos marcadores de gensets;
-- coerção opcional desses marcadores numa cópia em memória, seguida de revalidação;
-- interface de terminal, exemplos e testes.
+## 1. Visão geral
 
+Esta documentação descreve a camada de tratamento de erros semânticos, a integração com os reconhecedores dos seis Padrões de Projeto de Ontologias (ODPs), as técnicas de **sobrecarga** e **coerção**, e a geração das saídas unificadas na CLI do compilador TONTO.
 
+Principais responsabilidades entregues:
+- catálogo unificado de diagnósticos semânticos (17 códigos) com localização (`arquivo:linha:coluna`) e sugestão de correção;
+- reconhecimento integrado dos seis ODPs (`subkind`, `role`, `phase`, `relator`, `mode`, `roleMixin`) e detecção de ciclos de herança via `recognize_patterns()`;
+- classificação estruturada em **padrões completos**, **candidatos incompletos / sobrecargas** e **candidatos bloqueados**;
+- coerção opcional e auditável de marcadores `disjoint` em cópia de trabalho em memória, seguida de revalidação completa e comparativo antes/depois;
+- apresentação limpa em terminal (resumo quantitativo por ODP, elementos participantes, pendências legíveis e supressão de warnings do PLY).
 
-## 3. Arquivos adicionados e alterados
+## 2. Arquitetura e fluxo semântico
 
-| Arquivo | Mudança |
+```text
+main(argv)
+  → load_project(paths)
+      → análise léxica + parser PLY + AST + tabela de símbolos + resolução entre pacotes
+  → analyze_semantics(project, coerce=..., recognizer=recognize_patterns)
+      → deepcopy(project)  # preserva projeto e arquivos originais
+      → avaliação inicial:
+          - check_genset_flags(working)            # marcadores disjoint em contextos confirmados
+          - check_subkind_role_phase(working)      # padrões subkind, role e phase
+          - check_relators(working)                # padrão relator
+          - check_modes(working)                   # padrão mode
+          - check_role_mixins(working)             # padrão roleMixin
+          - check_cycles(working)                  # ciclos de herança
+      → se --coerce:
+          - aplica coerções permitidas de is_disjoint na cópia em memória
+          - registra AppliedCoercion (antes → depois + diagnóstico original)
+          - reexecuta todos os reconhecedores sobre a cópia corrigida
+  → render_report(project, semantic=analysis)
+      → Tabela de Síntese
+      → Análise Semântica (cobertura, resumo ODPs, completos, incompletos/sobrecargas, bloqueados, coerções)
+      → Relatório Unificado de Erros
+```
+
+## 3. Arquivos da camada semântica e de saída
+
+| Arquivo | Papel |
 | --- | --- |
-| `src/compilador/semantic_errors.py` | Contratos, catálogo, verificação parcial e coerção |
-| `src/compilador/reports.py` | Cobertura, resultados semânticos, coerções e erros pendentes |
-| `src/compilador/main.py` | Opções explícitas `--semantic` e `--coerce` |
-| `tests/test_semantic_errors.py` | Testes da nova camada e execução real da CLI |
-| `exemplos/semantica/gensets_com_erros.tonto` | Três divergências de marcadores |
-| `exemplos/semantica/gensets_validos.tonto` | Contraparte sem essas divergências |
-| `README.md` | Instruções de execução e indicação de cobertura parcial |
+| `src/compilador/semantic_errors.py` | `PatternKind`, `ISSUE_CATALOG`, `SemanticIssue`, `PatternFinding`, `SemanticCheck`, `AppliedCoercion`, `SemanticAnalysis`, `check_genset_flags` e `analyze_semantics` |
+| `src/compilador/semantic/__init__.py` | `recognize_patterns()`: agrega os reconhecedores dos 6 ODPs e ciclos |
+| `src/compilador/semantic/patterns.py` | `check_subkind_role_phase()` e `check_cycles()` (além das funções legadas preservadas) |
+| `src/compilador/semantic/relational_patterns.py` | `check_relators()`, `check_modes()` e `check_role_mixins()` com variantes e participantes |
+| `src/compilador/reports.py` | `build_summary()`, `_semantic_sections()` e `render_report()` |
+| `src/compilador/main.py` | CLI com `--semantic` e `--coerce`, conectando `recognize_patterns` |
+| `src/compilador/syntax.py` | Silenciamento de warnings de tokens não utilizados do PLY (`yacc.NullLogger()`) |
+| `tests/test_semantic_errors.py` | Testes unitários, de integração dos 6 ODPs, coerção e CLI em subprocesso |
+| `exemplos/semantica/` | `gensets_validos.tonto`, `gensets_com_erros.tonto` e `padroes_completos_e_incompletos.tonto` |
 
+## 4. Contratos de dados
 
 ### `SemanticIssue`
-
-Contém `code`, `subject` (um `Symbol` do projeto analisado) e `details` opcional.
-`diagnostic()` retorna o mesmo contrato de sete campos já utilizado pelo projeto:
+Mantém o contrato padrão de 7 campos adotado em todas as fases do compilador:
 
 ```python
 {
     "stage": "semantic",
     "code": "phase_missing_sibling",
     "file": "modelo.tonto",
-    "line": 8,
+    "line": 26,
     "column": 7,
-    "message": "...",
-    "suggestion": "..."
+    "message": "'DemonstracaoODPs::Filhote': Phase sem outra phase irmã confirmada.",
+    "suggestion": "Modele pelo menos outra phase que especialize a mesma classe kind."
 }
 ```
 
-Os códigos incluem:
+### Catálogo completo de códigos (`ISSUE_CATALOG`)
 
-| Regra | Código |
-| --- | --- |
-| Subkind sem kind | `subkind_missing_kind` |
-| Role sem kind | `role_missing_kind` |
-| Phase sem kind | `phase_missing_kind` |
-| Phase sem irmã | `phase_missing_sibling` |
-| Relator sem mediações suficientes | `relator_missing_mediations` |
-| Relator sem material correspondente | `relator_missing_material` |
-| Mode sem characterization | `mode_missing_characterization` |
-| Mode sem externalDependence | `mode_missing_external_dependence` |
-| RoleMixin sem roles suficientes | `rolemixin_missing_roles` |
-| RoleMixin sem kinds distintos | `rolemixin_same_kind` |
-| Falta de disjoint | `genset_missing_disjoint` |
-| Disjoint em genset de roles, segundo o PDF | `role_genset_disjoint` |
+| Categoria | Código | Descrição | Coercível? |
+| --- | --- | --- | --- |
+| Subkind | `subkind_missing_kind` | Subkind sem classe-mãe/ancestral `kind` confirmada | Não |
+| Role | `role_missing_kind` | Role sem classe-mãe/ancestral `kind` confirmada | Não |
+| Phase | `phase_missing_kind` | Phase sem classe-mãe/ancestral `kind` confirmada | Não |
+| Phase | `phase_missing_sibling` | Phase sem outra `phase` irmã sob a mesma mãe | Não |
+| Relator | `relator_missing_mediations` | Relator sem pelo menos duas `@mediation` | Não |
+| Relator | `relator_missing_material` | Relator sem `@material` entre participantes mediados | Não |
+| Mode | `mode_missing_characterization` | Mode sem relação `@characterization` | Não |
+| Mode | `mode_missing_external_dependence` | Mode sem relação `@externalDependence` | Não |
+| RoleMixin | `rolemixin_missing_roles` | RoleMixin sem ao menos dois `role`s associados | Não |
+| RoleMixin | `rolemixin_same_kind` | RoleMixin sem `role`s originados de `kind`s distintos | Não |
+| Genset | `genset_missing_disjoint` | Genset de `phase` ou `subkind` sem `disjoint` | **Sim** (`False → True`) |
+| Genset | `rolemixin_genset_missing_disjoint` | Genset de `roleMixin` sem `disjoint` | **Sim** (`False → True`) |
+| Genset | `role_genset_disjoint` | Genset de `role` com `disjoint` (critério do PDF) | **Sim** (`True → False`) |
+| Genset | `genset_mixed_stereotypes` | Específicas de estereótipos diferentes no mesmo genset | Não |
+| Genset | `genset_specific_mismatch` | Específica listada no genset não especializa o `general` | Não |
+| Genset | `genset_insufficient_specifics` | Genset de `phase` com menos de duas específicas distintas | Não |
+| Herança | `inheritance_cycle` | Auto-especialização ou ciclo de herança entre classes | Não |
 
-
-
-### `PatternFinding`
-
-Representa um candidato/resultado entregue pelo reconhecedor:
-
+### `PatternFinding` e `SemanticCheck`
+Cada padrão avaliado produz um `PatternFinding`:
 - `pattern`: `PatternKind` (`subkind`, `role`, `phase`, `relator`, `mode`, `roleMixin`);
-- `subject`: símbolo que ancora o padrão;
-- `missing`: tupla de violações confirmadas;
-- `variant`: nome da alternativa/sobrecarga avaliada;
-- `blocked`: motivo pelo qual o contexto ainda é inconclusivo.
+- `subject`: `Symbol` que ancora o padrão (na cópia de trabalho analisada);
+- `missing`: tupla de `SemanticIssue` confirmadas;
+- `variant`: identificação da sobrecarga/forma avaliada;
+- `blocked`: motivo pelo qual o contexto permanece inconclusivo (quando há referência não resolvida ou ambígua);
+- `elements`: tupla com os elementos participantes confirmados (ex.: `geral`, `específicas`, `mediações`, `roles`, `kinds`).
 
-Com `blocked` preenchido, o candidato fica **bloqueado**. Sem bloqueio e com
-pendências, fica **incompleto**. Sem bloqueio nem pendências, fica **completo
-segundo o reconhecedor que o forneceu**. Esta camada não certifica sua lógica.
+O status derivado é:
+- **`bloqueado`**: quando `blocked` está preenchido — não gera diagnósticos semânticos em cascata;
+- **`incompleto`**: quando não há bloqueio e `missing` não está vazio;
+- **`completo`**: quando não há bloqueio e `missing` está vazio.
 
-### `SemanticCheck`
+Em `SemanticCheck.diagnostics`, violações presentes tanto em `issues` quanto em `finding.missing` são automaticamente deduplicadas por `(code, subject.key, details)`.
 
-Agrega tuplas `issues`, `patterns`, `coverage` e `blocked`. As violações das
-alternativas não bloqueadas entram automaticamente nos diagnósticos. Uma mesma
-violação em várias listas é deduplicada por código, chave do símbolo e detalhes.
+## 5. Técnica de sobrecarga (identificação de variantes e padrões incompletos)
 
-O reconhecedor deve selecionar os resultados relevantes antes de retorná-los:
-hipóteses descartadas durante a busca de uma sobrecarga não devem ser enviadas
-como violações confirmadas. Esta camada não decide entre alternativas e não
-deve transformar uma alternativa rejeitada em erro de uma entrada válida.
+Na análise semântica da linguagem TONTO, cada padrão admite múltiplas formas estruturais (sobrecargas válidas e parciais):
 
-Um candidato bloqueado não emite artificialmente erros de dependências ausentes:
-uma referência não resolvida pode tornar impossível saber se a dependência
-realmente falta. Essa distinção evita mensagens em cascata.
+- **Subkind / Role / Phase:**
+  - forma completa por genset (`genset (disjoint complete)`, `genset (disjoint)`, `genset (complete)`, `genset (sem marcadores)`), aceitando tanto o bloco `{ general ... specifics ... }` quanto `where ... specializes ...`, além de hierarquias indiretas cujo ancestral fornece identidade `kind`;
+  - forma por especialização direta sem genset (`especialização direta (sem genset)` e `especialização com irmã (sem genset)`);
+  - formas incompletas (`genset incompleto (...)`, `genset misto (...)`, `especialização incompleta`) detalhando exatamente a restrição ausente.
+- **Relator:**
+  - completa (`mediações e material`), aceitando mediações e relações materiais internas ou externas e pares quaisquer quando há 3 ou mais mediações;
+  - incompleta (`mediações`) quando faltam mediações mínimas ou a relação `@material` correspondente.
+- **Mode:**
+  - completa (`characterization e externalDependence`), aceitando relações internas ou externas partindo do `mode`;
+  - incompletas (`apenas characterization`, `apenas externalDependence`, `sem relações`).
+- **RoleMixin:**
+  - aceita associação por `especialização explícita` (herança múltipla), por `genset`, ou combinada (`especialização explícita e genset`), verificando sempre se há pelo menos dois `role`s de `kind`s distintos (diretos ou indiretos).
 
-### Como conectar um reconhecedor
+## 6. Técnica de coerção (política, execução e limites)
 
-O contrato esperado é:
+Como TONTO é uma linguagem declarativa de modelagem conceitual, a coerção atua como **normalização contextual segura da representação semântica em memória**:
 
-```python
-def reconhecer_padroes(project) -> SemanticCheck:
-    # Retornar os resultados reais; não modificar project nem imprimir.
-    ...
-```
+| Código diagnosticado | Condição verificada | Transformação em memória |
+| --- | --- | --- |
+| `genset_missing_disjoint` | Genset homogêneo de `phase` ou `subkind` com `general` fornecendo identidade `kind` e específicas resolvendo diretamente para `general` | `is_disjoint: False → True` |
+| `rolemixin_genset_missing_disjoint` | Genset de `general` `roleMixin` com ao menos duas específicas distintas de estereótipo `role` | `is_disjoint: False → True` |
+| `role_genset_disjoint` | Genset homogêneo de `role` sob `general` com identidade `kind` (critério específico do PDF da tarefa) | `is_disjoint: True → False` |
 
-Depois da implementação desse reconhecedor:
+Garantias de segurança e auditabilidade:
+1. **Imutabilidade dos arquivos e do projeto original:** `analyze_semantics()` executa `deepcopy(project)`, preservando as ligações entre AST, símbolos e referências na cópia sem alterar arquivos em disco.
+2. **Autorização explícita:** sem `--coerce`, o analisador apenas diagnostica; com `--coerce`, registra cada ajuste em `AppliedCoercion`, reexecuta todos os reconhecedores sobre a cópia e apresenta o comparativo:
+   `Efeito da coerção: padrões completos X → Y; incompletos A → B; erros semânticos M → N.`
+3. **Sem invenção de conceitos:** dependências conceituais ausentes (`kind`, `phase` irmã, `@mediation`, `@material`, `@characterization`, `@externalDependence`, `role`s de `kind`s distintos) **não são fabricadas**; permanecem no relatório de erros com sugestão de modelagem.
+4. **Bloqueio de coerção com erros anteriores:** havendo erros léxicos, sintáticos ou de resolução no projeto, a coerção local é adiada para evitar mutação sobre uma AST parcial, enquanto os reconhecedores dos 6 ODPs continuam atuando com bloqueio granular apenas nos candidatos afetados.
+5. **Idempotência:** reaplicar `analyze_semantics(..., coerce=True)` sobre a cópia já corrigida não produz novas coerções.
 
-```python
-from compilador.packages import load_project
-from compilador.reports import render_report
-from compilador.semantic_errors import analyze_semantics
-
-project = load_project("pasta_da_ontologia")
-analysis = analyze_semantics(
-    project,
-    recognizer=reconhecer_padroes,
-    coerce=False,
-)
-print(render_report(analysis.project, semantic=analysis))
-```
-
-`reconhecer_padroes` A CLI atual só conecta a verificação local. Quando o
-reconhecedor estiver disponível, deve ser passado na chamada de
-`analyze_semantics()` em `main.py`.
-
-O callback recebe a cópia de trabalho, não o projeto original. Seus resultados
-devem usar símbolos **dessa cópia**. Ele é chamado novamente após coerções
-efetivamente aplicadas e deve produzir resultados novos, sem manter estado
-obsoleto ou modificar o projeto.
-
-## 5. Interpretação de sobrecarga
-
-O enunciado menciona “padrões incompletos identificados por sobrecarregamento”,
-sem definir seu mecanismo. Por isso, não foi criada uma regra de seleção
-arbitrária, nem um método que apenas se chama “sobrecarga”.
-
-Esta camada **recebe e apresenta alternativas** identificadas por `variant`,
-com suas pendências. A escolha das assinaturas, a identificação dos candidatos
-e eventual resolução de ambiguidades pertencem ao reconhecedor. Apresentar
-alternativas não equivale a implementar esse mecanismo. O grupo deve confirmar
-a interpretação esperada com o professor antes de concluir esse requisito.
-
-## 6. Verificação parcial implementada
-
-`check_genset_flags()` considera um genset somente se:
-
-1. Não há diagnósticos das etapas anteriores no projeto.
-2. A referência ao geral está resolvida para uma classe `kind`.
-3. Há pelo menos duas específicas, distintas e resolvidas.
-4. Todas têm o mesmo estereótipo e especializam diretamente aquele mesmo geral.
-5. A resolução utiliza a identidade dos símbolos, não a igualdade textual dos nomes.
-
-Nesse contexto:
-
-- phases e subkinds precisam de `disjoint`, conforme os exemplos do PDF;
-- gensets de roles não usam `disjoint`, segundo a orientação específica do PDF;
-- `complete` continua opcional e não é alterado.
-
-Gensets mistos, RoleMixin, hierarquias indiretas ou contextos incompletos ficam
-fora do escopo local, com indicação explícita no relatório. Não são
-automaticamente considerados inválidos. A verificação também não detecta
-classes sem genset ou sem irmã; essas regras continuam para os reconhecedores.
-
-A restrição de disjoint em roles é um **critério desta tarefa**, não uma afirmação
-universal sobre todos os modelos OntoUML. Confirmar a aplicação com o professor.
-
-## 7. Coerção: política, execução e limites
-
-Na TONTO declarativa não se trata de promover números para outro tipo como em
-uma expressão aritmética. A interpretação implementada é uma **normalização
-contextual da representação semântica** para atender aos marcadores canônicos.
-O professor deve confirmar que essa interpretação atende à técnica solicitada.
-
-O modo padrão apenas diagnostica. A opção explícita `--coerce` autoriza:
-
-| Problema confirmado | Transformação |
-| --- | --- |
-| Phase/subkind sem disjoint | `is_disjoint: False → True` |
-| Role com disjoint | `is_disjoint: True → False` |
-
-Adicionar ou retirar disjoint muda uma restrição do modelo; não é inferência
-segura da intenção do autor. A autorização é explícita e a mudança é exibida.
-
-`analyze_semantics()` faz `deepcopy` do projeto inteiro, preservando na cópia
-as ligações entre AST, símbolos e referências. Guarda a avaliação inicial,
-aplica somente as duas transformações locais e reavalia. O objeto original,
-sua lista de diagnósticos e os arquivos permanecem inalterados.
-
-O registro `AppliedCoercion` contém chave do símbolo, campo alterado, valores
-anterior/posterior e o diagnóstico original. Problemas corrigidos aparecem
-separados dos erros ainda pendentes. Aplicar o processo de novo sobre a cópia
-já corrigida não repete a transformação.
-
-Não existe mecanismo de execução de ações arbitrárias retornadas pelo callback.
-O analisador **não inventa kinds, phases irmãs, participantes, mediações ou
-relações materiais**. Não troca estereótipos nem altera heranças para esconder
-violações. Esses casos recebem orientações quando o reconhecedor os reporta.
-
-Erros léxicos, sintáticos, de leitura ou de resolução bloqueiam globalmente a
-verificação local e sua coerção. É uma política conservadora inicial: os colegas
-podem posteriormente trabalhar no bloqueio por dependência/arquivo, preservando
-o cuidado com ASTs parciais.
-
-## 8. Execução e interpretação da saída
+## 7. Exemplos de uso e validação
 
 ```bash
-# Diagnostica três problemas de marcadores; retorna 1.
-poetry run python -m compilador.main --semantic exemplos/semantica/gensets_com_erros.tonto
+# 1. Padrões canônicos do repositório da disciplina (6/6 completos, código 0)
+poetry run compilador --semantic "Compiladores_UFERSA/Ontology Design Patterns em Tonto"
 
-# Aplica três coerções em memória, revalida e retorna 0 neste exemplo.
-poetry run python -m compilador.main --semantic --coerce exemplos/semantica/gensets_com_erros.tonto
+# 2. Erros de marcadores sem coerção (3 erros, código 1)
+poetry run compilador --semantic exemplos/semantica/gensets_com_erros.tonto
 
-# Nenhuma divergência nos marcadores locais; retorna 0.
-poetry run python -m compilador.main --semantic exemplos/semantica/gensets_validos.tonto
-```
+# 3. Coerção em memória e revalidação (0 → 3 padrões completos, código 0)
+poetry run compilador --semantic --coerce exemplos/semantica/gensets_com_erros.tonto
 
-As formas `poetry run compilador ...` continuam disponíveis. Sem `--semantic`,
-a execução anterior permanece igual. `--coerce` sem `--semantic` retorna erro
-de uso (código 2).
+# 4. Demonstração conjunta dos 6 ODPs (completos, incompletos por sobrecarga e coerções)
+poetry run compilador --semantic --coerce exemplos/semantica/padroes_completos_e_incompletos.tonto
 
-A saída informa a cobertura executada e que o reconhecedor dos seis ODPs ainda
-não está conectado. Seções de padrões completos/incompletos/bloqueados estão
-prontas para receber seus resultados, mas não apresentam resultados fictícios.
-
-Código 0 significa **nenhum erro pendente nas verificações executadas**, e não
-“todos os padrões estão corretos”. Com coerção, vale para a cópia em memória:
-é necessário ajustar a fonte para persistir as correções. Ao executar novamente
-o modo de diagnóstico sobre a fonte original, os problemas reaparecem.
-
-O retorno `analysis.diagnostics` fica separado de `project.diagnostics` para não
-alterar o trabalho da resolução. `render_report(..., semantic=analysis)` combina
-as duas listas apenas para apresentação e usa a cópia analisada na síntese.
-Consumidores programáticos também precisam considerar ambas as listas.
-
-## 9. Testes
-
-```bash
+# 5. Suíte automatizada completa
 poetry run python -m unittest discover -s tests
-git diff --check
 ```
-
-

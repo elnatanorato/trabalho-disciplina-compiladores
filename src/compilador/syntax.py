@@ -562,7 +562,7 @@ def p_list_relations_error(p):
     p[0] = ("R", previous + [p[len(p) - 1]])
 
 
-parser = yacc.yacc(debug=False, write_tables=False)
+parser = yacc.yacc(debug=False, write_tables=False, errorlog=yacc.NullLogger())
 
 
 @dataclass

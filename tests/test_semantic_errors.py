@@ -304,7 +304,138 @@ disjoint genset Clientes { general Cliente specifics Aluno, Escola }''')
         result = analyze_semantics(project, coerce=True)
         self.assertEqual(result.corrections, ())
         self.assertEqual(result.diagnostics, [])
-        self.assertTrue(result.final.blocked)
+        self.assertEqual(result.final.blocked, ())
+
+    def test_rolemixin_genset_missing_disjoint_is_diagnosed_and_coerced(self):
+        project = self.load('''package Cadastro
+kind Pessoa
+kind Empresa
+role Aluno specializes Pessoa
+role Escola specializes Empresa
+roleMixin Cliente
+genset Clientes { general Cliente specifics Aluno, Escola }''')
+        self.assertEqual(project.diagnostics, [])
+        diagnosed = analyze_semantics(project)
+        self.assertEqual([d['code'] for d in diagnosed.diagnostics], ['rolemixin_genset_missing_disjoint'])
+        coerced = analyze_semantics(project, coerce=True)
+        self.assertEqual(len(coerced.corrections), 1)
+        self.assertEqual((coerced.corrections[0].before, coerced.corrections[0].after), (False, True))
+        self.assertEqual(coerced.diagnostics, [])
+        self.assertTrue(coerced.project.table.lookup('Clientes', 'Cadastro')[0].node.is_disjoint)
+
+    def test_indirect_kind_genset_is_validated_and_coerced(self):
+        project = self.load('''package Bebidas
+kind Item
+subkind Bebida specializes Item
+subkind Agua specializes Bebida
+subkind Suco specializes Bebida
+genset Opcoes { general Bebida specifics Agua, Suco }''')
+        self.assertEqual(project.diagnostics, [])
+        result = analyze_semantics(project, coerce=True)
+        self.assertEqual([d['code'] for d in result.initial.diagnostics], ['genset_missing_disjoint'])
+        self.assertEqual(len(result.corrections), 1)
+        self.assertEqual(result.diagnostics, [])
+
+    def test_unified_recognizer_covers_all_six_odps_and_cycles(self):
+        from compilador.semantic import recognize_patterns
+
+        project = self.load('''package Completo
+kind Pessoa
+kind Empresa
+subkind Adulto specializes Pessoa
+subkind Jovem specializes Pessoa
+disjoint complete genset Faixas { general Pessoa specifics Adulto, Jovem }
+phase Ativo specializes Pessoa
+phase Inativo specializes Pessoa
+disjoint genset Estados { general Pessoa specifics Ativo, Inativo }
+role Funcionario specializes Pessoa
+role Gerente specializes Pessoa
+complete genset Cargos { general Pessoa specifics Funcionario, Gerente }
+relator Contrato {
+    @mediation [1] -- [1] Funcionario
+    @mediation [1] -- [1] Empresa
+}
+@material relation Funcionario [1] -- trabalhaEm -- [1] Empresa
+mode Qualificacao {
+    @characterization [1] -- [1] Pessoa
+    @externalDependence [1] -- [1] Empresa
+}
+roleMixin Cliente
+role ClientePF specializes Pessoa, Cliente
+role ClientePJ specializes Empresa, Cliente
+disjoint complete genset Clientes { general Cliente specifics ClientePF, ClientePJ }
+''')
+        self.assertEqual(project.diagnostics, [])
+        analysis = analyze_semantics(project, recognizer=recognize_patterns)
+        self.assertTrue(analysis.recognizer_used)
+        self.assertEqual(analysis.diagnostics, [])
+        found_kinds = {f.pattern for f in analysis.final.patterns if f.status == 'completo'}
+        self.assertEqual(found_kinds, set(PatternKind))
+        report = render_report(analysis.project, semantic=analysis)
+        self.assertIn('RESUMO DOS PADRÕES (ODPs)', report)
+        self.assertNotIn('COBERTURA PARCIAL', report)
+
+    def test_unified_recognizer_reports_inheritance_cycles_and_incomplete_overloads(self):
+        from compilador.semantic import recognize_patterns
+
+        project = self.load('''package Incompletos
+kind Pessoa
+subkind Alfa specializes Beta
+subkind Beta specializes Alfa
+phase Unica specializes Pessoa
+relator SemMaterial {
+    @mediation [1] -- [1] Pessoa
+    @mediation [1] -- [1] Unica
+}
+mode Parcial {
+    @characterization [1] -- [1] Pessoa
+}
+''')
+        analysis = analyze_semantics(project, recognizer=recognize_patterns)
+        codes = {d['code'] for d in analysis.diagnostics}
+        self.assertTrue({
+            'inheritance_cycle',
+            'subkind_missing_kind',
+            'phase_missing_sibling',
+            'relator_missing_material',
+            'mode_missing_external_dependence',
+        }.issubset(codes))
+        statuses = {f.status for f in analysis.final.patterns}
+        self.assertIn('incompleto', statuses)
+
+    def test_report_shows_coercion_effect_before_and_after(self):
+        from compilador.semantic import recognize_patterns
+
+        project = self.load(self.genset())
+        analysis = analyze_semantics(project, coerce=True, recognizer=recognize_patterns)
+        report = render_report(analysis.project, semantic=analysis)
+        self.assertIn('Efeito da coerção: padrões completos 0 → 1; incompletos 1 → 0; erros semânticos 1 → 0.', report)
+
+    def test_cli_subprocess_has_clean_stderr_and_full_odp_output(self):
+        folder = Path(__file__).resolve().parents[1] / 'exemplos' / 'semantica'
+        result = subprocess.run(
+            [sys.executable, '-m', 'compilador.main', '--semantic', '--coerce',
+             str(folder / 'gensets_com_erros.tonto')],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.strip(), '')
+        self.assertIn('RESUMO DOS PADRÕES (ODPs)', result.stdout)
+        self.assertIn('Efeito da coerção: padrões completos 0 → 3; incompletos 3 → 0; erros semânticos 3 → 0.', result.stdout)
+
+    def test_versioned_demo_example_exercises_all_six_patterns(self):
+        from compilador.semantic import recognize_patterns
+
+        path = Path(__file__).resolve().parents[1] / 'exemplos' / 'semantica' / 'padroes_completos_e_incompletos.tonto'
+        project = load_project(path)
+        self.assertEqual(project.diagnostics, [])
+        initial = analyze_semantics(project, recognizer=recognize_patterns)
+        coerced = analyze_semantics(project, coerce=True, recognizer=recognize_patterns)
+        self.assertEqual(len(coerced.corrections), 3)
+        self.assertEqual({f.pattern for f in coerced.final.patterns if f.status == 'completo'}, set(PatternKind))
+        self.assertEqual({f.pattern for f in coerced.final.patterns if f.status == 'incompleto'},
+                         {PatternKind.SUBKIND, PatternKind.PHASE, PatternKind.RELATOR, PatternKind.MODE, PatternKind.ROLE_MIXIN})
+        self.assertGreater(len(initial.diagnostics), len(coerced.diagnostics))
 
 
 if __name__ == '__main__':

@@ -29,7 +29,6 @@ class PatternKind(StrEnum):
     ROLE_MIXIN = "roleMixin"
 
 
-# Código estável → mensagem e orientação. Sem regras de reconhecimento aqui.
 ISSUE_CATALOG = {
     "subkind_missing_kind": (
         "Subkind sem classe-mãe kind confirmada.",
@@ -75,11 +74,43 @@ ISSUE_CATALOG = {
         "Genset de phases ou subkinds sem o marcador disjoint exigido no PDF.",
         "Adicione disjoint ao genset; a coerção opcional pode aplicar esse ajuste em memória.",
     ),
+    "rolemixin_genset_missing_disjoint": (
+        "Genset de roleMixin sem o marcador disjoint exigido no modelo canônico do PDF.",
+        "Adicione disjoint ao genset de roleMixin; a coerção opcional pode aplicar esse ajuste em memória.",
+    ),
     "role_genset_disjoint": (
         "Genset de roles com disjoint, divergindo do modelo canônico do PDF.",
-        "Segundo o critério desta tarefa, remova disjoint; confirme essa interpretação com o professor.",
+        "Segundo o critério desta tarefa, remova disjoint; a coerção opcional pode aplicar esse ajuste em memória.",
+    ),
+    "genset_mixed_stereotypes": (
+        "Genset com classes específicas de estereótipos diferentes.",
+        "Agrupe no mesmo genset apenas classes específicas com o mesmo estereótipo.",
+    ),
+    "genset_specific_mismatch": (
+        "Classe específica do genset não especializa a classe general informada.",
+        "Adicione a especialização correspondente na classe específica ou ajuste o genset.",
+    ),
+    "genset_insufficient_specifics": (
+        "Genset com número insuficiente de classes específicas para o padrão.",
+        "Declare pelo menos duas classes específicas compatíveis no genset.",
+    ),
+    "inheritance_cycle": (
+        "Ciclo de herança detectado na hierarquia de especializações.",
+        "Remova a especialização circular para preservar a hierarquia de identidade.",
     ),
 }
+
+COERCIBLE_DISJOINT_CODES = {
+    "genset_missing_disjoint": True,
+    "rolemixin_genset_missing_disjoint": True,
+    "role_genset_disjoint": False,
+}
+
+
+def issue_label(code: str) -> str:
+    """Retorna uma descrição legível para exibição em tabelas semânticas."""
+    message, _ = ISSUE_CATALOG[code]
+    return f"{message.rstrip('.')} ({code})"
 
 
 @dataclass(frozen=True)
@@ -106,11 +137,12 @@ class SemanticIssue:
 
 @dataclass(frozen=True)
 class PatternFinding:
-    """
+    """Resultado estruturado de um candidato/padrão semântico.
 
     missing vazio significa completo segundo o reconhecedor, NÃO segundo este
     módulo. blocked distingue contexto inconclusivo de dependência ausente.
     variant identifica a alternativa/sobrecarga avaliada pelo reconhecedor.
+    elements descreve opcionalmente os participantes relevantes do padrão.
     """
 
     pattern: PatternKind
@@ -118,6 +150,7 @@ class PatternFinding:
     missing: tuple[SemanticIssue, ...] = ()
     variant: str = "canônico"
     blocked: str = ""
+    elements: tuple[str, ...] = ()
 
     @property
     def status(self):
@@ -152,8 +185,8 @@ class SemanticCheck:
 class AppliedCoercion:
     symbol_key: tuple
     diagnostic: dict
-    before: bool
-    after: bool
+    before: object
+    after: object
     field: str = "is_disjoint"
 
 
@@ -170,8 +203,31 @@ class SemanticAnalysis:
         return self.final.diagnostics
 
 
+def _has_kind_identity(symbol, specializations):
+    """Indica se a classe é kind ou herda de um kind sem depender de roleMixin."""
+    if symbol.category != "class":
+        return False
+    if symbol.node.stereotype == ast.Stereotype.KIND:
+        return True
+    visited = {symbol.key}
+    stack = [symbol]
+    while stack:
+        current = stack.pop()
+        for reference in specializations.get(current.key, ()):
+            parent = reference.target
+            if parent is None or parent.key in visited or parent.category != "class":
+                continue
+            if parent.node.stereotype == ast.Stereotype.ROLE_MIXIN:
+                continue
+            if parent.node.stereotype == ast.Stereotype.KIND:
+                return True
+            visited.add(parent.key)
+            stack.append(parent)
+    return False
+
+
 def _genset_context(project, symbol):
-    """Só aceita referências resolvidas, específicas distintas e herança direta.
+    """Só aceita referências resolvidas, específicas distintas e contexto confirmado.
 
     Não faz resolução alternativa por nome: evita misturar classes homônimas
     de pacotes diferentes ou ignorar imports ambíguos.
@@ -183,25 +239,32 @@ def _genset_context(project, symbol):
     if (general is None or len(specifics) < 2 or any(s is None for s in specifics)
             or len({s.key for s in specifics}) != len(specifics)
             or general.category != "class"
-            or general.node.stereotype != ast.Stereotype.KIND):
+            or any(s.category != "class" for s in specifics)):
         return None
-    stereotypes = {s.node.stereotype for s in specifics if s.category == "class"}
-    if len(stereotypes) != 1 or any(s.category != "class" for s in specifics):
+    stereotypes = {s.node.stereotype for s in specifics}
+    if len(stereotypes) != 1:
+        return None
+    stereotype = stereotypes.pop()
+    if general.node.stereotype == ast.Stereotype.ROLE_MIXIN:
+        if stereotype != ast.Stereotype.ROLE:
+            return None
+        return ast.Stereotype.ROLE_MIXIN
+    specializations = project.table.class_specializations()
+    if not _has_kind_identity(general, specializations):
         return None
     for specific in specifics:
-        parents = [r for r in project.references
-                   if r.source is specific and (r.field == "specializes" or r.field.startswith("specializes["))]
+        parents = specializations.get(specific.key, ())
         if not any(reference.target is general for reference in parents):
             return None
-    return stereotypes.pop()
+    return stereotype
 
 
 def check_genset_flags(project):
-    """Verificação parcial de marcadores; não certifica um ODP completo."""
-    coverage = ("Marcadores de gensets homogêneos de phase, subkind e role",)
+    """Verificação de marcadores disjoint em gensets homogêneos com contexto confirmado."""
+    coverage = ("Marcadores de gensets homogêneos de phase, subkind, role e roleMixin",)
     if project.diagnostics:
         return SemanticCheck(coverage=coverage, blocked=(
-            "Verificação local adiada: existem erros das etapas anteriores; não se presume uma AST completa.",
+            "Verificação local e coerção de gensets adiadas: existem erros das etapas anteriores; não se presume uma AST completa.",
         ))
     issues = []
     blocked = []
@@ -214,6 +277,8 @@ def check_genset_flags(project):
             continue
         if stereotype in {ast.Stereotype.PHASE, ast.Stereotype.SUBKIND} and not symbol.node.is_disjoint:
             issues.append(SemanticIssue("genset_missing_disjoint", symbol))
+        elif stereotype == ast.Stereotype.ROLE_MIXIN and not symbol.node.is_disjoint:
+            issues.append(SemanticIssue("rolemixin_genset_missing_disjoint", symbol))
         elif stereotype == ast.Stereotype.ROLE and symbol.node.is_disjoint:
             issues.append(SemanticIssue("role_genset_disjoint", symbol))
     return SemanticCheck(issues=tuple(issues), coverage=coverage, blocked=tuple(blocked))
@@ -244,20 +309,23 @@ def analyze_semantics(
             issues=local.issues + external.issues,
             patterns=local.patterns + external.patterns,
             coverage=tuple(dict.fromkeys(local.coverage + external.coverage)),
-            blocked=local.blocked + external.blocked,
+            blocked=tuple(dict.fromkeys(local.blocked + external.blocked)),
         )
 
     initial = evaluate()
     corrections = []
     if coerce:
-        # Não aceita ações arbitrárias sugeridas por reconhecedores externos.
-        # Só as duas operações verificadas pelo adaptador local são executadas.
+        # Só as operações verificadas e auditáveis de marcadores disjoint são executadas.
+        coerced_keys = set()
         for issue in check_genset_flags(working).issues:
+            if issue.code not in COERCIBLE_DISJOINT_CODES or issue.subject.key in coerced_keys:
+                continue
             node = issue.subject.node
-            after = issue.code == "genset_missing_disjoint"
+            after = COERCIBLE_DISJOINT_CODES[issue.code]
             corrections.append(AppliedCoercion(
                 issue.subject.key, issue.diagnostic(), node.is_disjoint, after,
             ))
             node.is_disjoint = after
+            coerced_keys.add(issue.subject.key)
     final = evaluate() if corrections else initial
     return SemanticAnalysis(working, initial, final, tuple(corrections), recognizer is not None)

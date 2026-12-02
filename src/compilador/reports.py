@@ -108,23 +108,68 @@ def _location(diagnostic):
     return location
 
 
+def _semantic_summary_rows(analysis):
+    from compilador.semantic_errors import PatternKind
+
+    rows = []
+    for kind in PatternKind:
+        items = [finding for finding in analysis.final.patterns if finding.pattern == kind]
+        complete = sum(1 for finding in items if finding.status == "completo")
+        incomplete = sum(1 for finding in items if finding.status == "incompleto")
+        blocked = sum(1 for finding in items if finding.status == "bloqueado")
+        rows.append([str(kind), str(complete), str(incomplete), str(blocked)])
+    total_complete = sum(1 for finding in analysis.final.patterns if finding.status == "completo")
+    total_incomplete = sum(1 for finding in analysis.final.patterns if finding.status == "incompleto")
+    total_blocked = sum(1 for finding in analysis.final.patterns if finding.status == "bloqueado")
+    rows.append(["TOTAL", str(total_complete), str(total_incomplete), str(total_blocked)])
+    return rows
+
+
+def _format_pendencies(finding):
+    from compilador.semantic_errors import issue_label
+
+    if finding.blocked:
+        return finding.blocked
+    if not finding.missing:
+        return "nenhuma"
+    return "; ".join(issue_label(issue.code) for issue in finding.missing)
+
+
 def _semantic_sections(analysis):
     output = ["", "ANÁLISE SEMÂNTICA", "Verificações executadas:"]
     output.extend(f"- {coverage}" for coverage in analysis.final.coverage)
     if not analysis.recognizer_used:
         output.append("COBERTURA PARCIAL: reconhecedor dos seis ODPs ainda não conectado. Validar marcadores não certifica padrões completos.")
+    else:
+        output.extend([
+            "",
+            "RESUMO DOS PADRÕES (ODPs)",
+            _table(
+                ["Padrão", "Completos", "Incompletos (sobrecarga)", "Bloqueados"],
+                _semantic_summary_rows(analysis),
+            ),
+        ])
+    empty_message = (
+        "Nenhum padrão identificado nesta categoria."
+        if analysis.recognizer_used
+        else "Nenhum resultado fornecido pelo reconhecedor para esta categoria."
+    )
     for status, title in [("completo", "PADRÕES COMPLETOS"),
                           ("incompleto", "CANDIDATOS INCOMPLETOS / SOBRECARGAS"),
                           ("bloqueado", "CANDIDATOS BLOQUEADOS")]:
         output.extend(["", title])
         findings = [finding for finding in analysis.final.patterns if finding.status == status]
         if not findings:
-            output.append("Nenhum resultado fornecido pelo reconhecedor para esta categoria.")
+            output.append(empty_message)
             continue
-        output.append(_table(["Padrão", "Variante", "Contexto", "Pendências"], [
-            [str(finding.pattern), finding.variant,
-             f"{finding.subject.package}::{finding.subject.name}",
-             finding.blocked or ", ".join(issue.code for issue in finding.missing) or "nenhuma"]
+        output.append(_table(["Padrão", "Variante / Sobrecarga", "Contexto", "Elementos", "Pendências"], [
+            [
+                str(finding.pattern),
+                finding.variant,
+                f"{finding.subject.package}::{finding.subject.name}",
+                "; ".join(finding.elements) if finding.elements else "-",
+                _format_pendencies(finding),
+            ]
             for finding in findings
         ]))
     if analysis.final.blocked:
@@ -141,6 +186,17 @@ def _semantic_sections(analysis):
             f"  {correction.field}: {correction.before} → {correction.after}",
         ])
     if analysis.corrections:
+        initial_complete = sum(1 for f in analysis.initial.patterns if f.status == "completo")
+        final_complete = sum(1 for f in analysis.final.patterns if f.status == "completo")
+        initial_incomplete = sum(1 for f in analysis.initial.patterns if f.status == "incompleto")
+        final_incomplete = sum(1 for f in analysis.final.patterns if f.status == "incompleto")
+        initial_errors = len(analysis.initial.diagnostics)
+        final_errors = len(analysis.final.diagnostics)
+        output.append(
+            f"Efeito da coerção: padrões completos {initial_complete} → {final_complete}; "
+            f"incompletos {initial_incomplete} → {final_incomplete}; "
+            f"erros semânticos {initial_errors} → {final_errors}."
+        )
         output.append("Visão corrigida e revalidada em memória. O arquivo original continua inalterado; ajuste a fonte para persistir as correções.")
     return output
 
