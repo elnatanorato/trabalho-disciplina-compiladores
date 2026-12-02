@@ -88,6 +88,9 @@ def check_relators(project: Project) -> SemanticCheck:
         variant = "mediações"
         missing = ()
         blocked = ""
+        elements = []
+        if participants:
+            elements.append(f"mediações ({len(participants)}): {', '.join(p.name for p in participants)}")
         if len(participants) < 2:
             if unresolved_mediation:
                 blocked = "Há referências não resolvidas em mediações do relator."
@@ -97,12 +100,14 @@ def check_relators(project: Project) -> SemanticCheck:
             material_found, unresolved_material = _matching_material(project, materials, participants)
             if material_found:
                 variant = "mediações e material"
+                elements.append("@material confirmada")
             elif unresolved_mediation or unresolved_material:
                 blocked = "Referências não resolvidas impedem confirmar a relação material."
             else:
                 missing = (SemanticIssue("relator_missing_material", symbol),)
         findings.append(PatternFinding(
-            PatternKind.RELATOR, symbol, missing=missing, variant=variant, blocked=blocked,
+            PatternKind.RELATOR, symbol, missing=missing, variant=variant,
+            blocked=blocked, elements=tuple(elements),
         ))
     return SemanticCheck(patterns=tuple(findings), coverage=("Padrão relator",))
 
@@ -132,11 +137,13 @@ def check_modes(project: Project) -> SemanticCheck:
         if symbol.category != "class" or symbol.node.stereotype != ast.Stereotype.MODE:
             continue
         confirmed, pending = set(), set()
+        targets_by_type: dict[ast.AtRelation, list[str]] = {}
         for stereotype, source, target in relations:
             if not _could_match(project, source, symbol):
                 continue
             if _resolved(source) is not None and target.target is not None:
                 confirmed.add(stereotype)
+                targets_by_type.setdefault(stereotype, []).append(target.target.name)
             else:
                 pending.add(stereotype)
 
@@ -148,7 +155,23 @@ def check_modes(project: Project) -> SemanticCheck:
         unresolved = ", ".join(stereotype for stereotype in required
                                if stereotype in pending and stereotype not in confirmed)
         blocked = f"Há referências não resolvidas em: {unresolved}." if unresolved else ""
-        findings.append(PatternFinding(PatternKind.MODE, symbol, missing=missing, blocked=blocked))
+        if len(confirmed) == 2:
+            variant = "characterization e externalDependence"
+        elif ast.AtRelation.CHARACTERIZATION in confirmed:
+            variant = "apenas characterization"
+        elif ast.AtRelation.EXTERNAL_DEPENDENCE in confirmed:
+            variant = "apenas externalDependence"
+        else:
+            variant = "sem relações"
+        elements = tuple(
+            f"{stereotype}: {', '.join(dict.fromkeys(targets_by_type[stereotype]))}"
+            for stereotype in required
+            if stereotype in targets_by_type
+        )
+        findings.append(PatternFinding(
+            PatternKind.MODE, symbol, missing=missing, variant=variant,
+            blocked=blocked, elements=elements,
+        ))
     return SemanticCheck(patterns=tuple(findings), coverage=("Padrão mode",))
 
 
@@ -266,7 +289,21 @@ def check_role_mixins(project: Project) -> SemanticCheck:
                 blocked = "Há referências de herança não resolvidas na busca pelos kinds."
             else:
                 missing = (SemanticIssue("rolemixin_same_kind", mixin),)
+        associated_roles = [role for role in roles if role.key in associated]
+        distinct_kinds = []
+        seen_kinds = set()
+        for role in associated_roles:
+            for kind_key in kinds_by_role[role.key]:
+                if kind_key not in seen_kinds:
+                    seen_kinds.add(kind_key)
+                    distinct_kinds.append(project.symbols[kind_key].name)
+        elements = []
+        if associated_roles:
+            elements.append(f"roles: {', '.join(role.name for role in associated_roles)}")
+        if distinct_kinds:
+            elements.append(f"kinds: {', '.join(distinct_kinds)}")
         findings.append(PatternFinding(
-            PatternKind.ROLE_MIXIN, mixin, missing=missing, variant=variant, blocked=blocked,
+            PatternKind.ROLE_MIXIN, mixin, missing=missing, variant=variant,
+            blocked=blocked, elements=tuple(elements),
         ))
     return SemanticCheck(patterns=tuple(findings), coverage=coverage)

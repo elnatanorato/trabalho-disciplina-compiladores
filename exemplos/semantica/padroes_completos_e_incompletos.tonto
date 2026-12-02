@@ -1,0 +1,76 @@
+package DemonstracaoODPs
+
+// --- 1. Subkind completo e subkind incompleto ---
+kind Veiculo
+subkind Carro specializes Veiculo
+subkind Moto specializes Veiculo
+
+disjoint complete genset TiposDeVeiculo {
+    general Veiculo
+    specifics Carro, Moto
+}
+
+subkind SemMae
+
+// --- 2. Phase completo (após coerção de disjoint) e phase sem irmã ---
+kind Pessoa
+phase Crianca specializes Pessoa
+phase Adulto specializes Pessoa
+
+genset FasesDaVida {
+    general Pessoa
+    specifics Crianca, Adulto
+}
+
+kind Animal
+phase Filhote specializes Animal
+
+// --- 3. Role completo e genset com disjoint (divergente do PDF, coercível) ---
+role Aluno specializes Pessoa
+role Professor specializes Pessoa
+
+disjoint genset PapeisAcademicos {
+    general Pessoa
+    specifics Aluno, Professor
+}
+
+// --- 4. Relator completo e relator incompleto (sem @material) ---
+kind Instituicao
+role Estudante specializes Pessoa
+
+relator Matricula {
+    @mediation [1..*] -- [1] Estudante
+    @mediation [1..*] -- [1] Instituicao
+}
+
+@material relation Estudante [1..*] -- estudaEm -- [1..*] Instituicao
+
+relator ContratoIncompleto {
+    @mediation [1..*] -- [1] Pessoa
+    @mediation [1..*] -- [1] Instituicao
+}
+
+// --- 5. Mode completo e mode incompleto (apenas characterization) ---
+mode Habilidade {
+    @characterization [1..*] -- [1] Pessoa
+    @externalDependence [1..*] -- [1] Instituicao
+}
+
+mode PreferenciaIncompleta {
+    @characterization [1..*] -- [1] Pessoa
+}
+
+// --- 6. RoleMixin completo e roleMixin incompleto (mesmo kind) ---
+kind Empresa
+roleMixin Cliente
+role ClientePF specializes Pessoa, Cliente
+role ClientePJ specializes Empresa, Cliente
+
+genset TiposDeCliente {
+    general Cliente
+    specifics ClientePF, ClientePJ
+}
+
+roleMixin ParticipanteIncompleto
+role Bolsista specializes Pessoa, ParticipanteIncompleto
+role Voluntario specializes Pessoa, ParticipanteIncompleto
