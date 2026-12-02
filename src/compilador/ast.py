@@ -30,9 +30,16 @@ class DeclClass:
 
     stereotype: Stereotype
     name: str
-    specializes: None | str
+    specializes: list[str]
     attributes: List[Attribute]
     relations: List[RelationIn]
+
+    def __post_init__(self):
+        # Normaliza também construções diretas feitas com o formato anterior.
+        if self.specializes is None:
+            self.specializes = []
+        elif isinstance(self.specializes, str):
+            self.specializes = [self.specializes]
 
 
 class Stereotype(StrEnum):

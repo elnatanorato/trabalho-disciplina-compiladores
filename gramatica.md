@@ -6,6 +6,10 @@
     com `error` estão detalhadas em `docs/erros-relatorios-integracao.md`.
   - `RELATION_L_BRACKET` é uma classificação contextual de `[` feita somente
     pelo adaptador do parser quando a cardinalidade é seguida por operador.
+  - O parser promove `ID_INSTANCE` iniciado por maiúscula para `NUMBERED_CLASS`
+    quando o token termina no fim do identificador. Esse token é aceito em
+    nomes de classe e itens de enum.
+    Nomes de pacote, declarações de enum, datatype e genset seguem a regra anterior.
 
 ## Primeiro token
 ```
@@ -25,7 +29,10 @@ instruction : decl_class
 
 ## Estereótipos de classes
 ```
-decl_class : decl_class1 ID_CLASS decl_class2
+decl_class : decl_class1 class_name decl_class2
+
+class_name : ID_CLASS
+           | NUMBERED_CLASS
 
 decl_class1 : EVENT
             | SITUATION
@@ -48,7 +55,7 @@ decl_class1 : EVENT
             | HISTORICAL_ROLE
             | RELATOR
 
-decl_class2 : SPECIALIZES ID_CLASS decl_class3
+decl_class2 : SPECIALIZES list_id_class decl_class3
             | decl_class3
             
 
@@ -97,9 +104,9 @@ meta : ORDERED_META
 list_relations : list_relations relation_in
                | relation_in
 
-relation_in : relation1 relation_cardinality relation2 cardinality ID_CLASS
+relation_in : relation1 relation_cardinality relation2 cardinality class_name
 
-relation_out : relation1 RELATION ID_CLASS relation_cardinality relation2 cardinality ID_CLASS
+relation_out : relation1 RELATION class_name relation_cardinality relation2 cardinality class_name
 
 relation_cardinality : RELATION_L_BRACKET cardinality1 R_BRACKET
 
@@ -122,7 +129,7 @@ type : NUMBER_TYPE
      | DATE_TYPE
      | TIME_TYPE
      | DATETIME_TYPE
-     | ID_CLASS
+     | class_name
      | ID_TYPE
 
 decl_type : DATATYPE type_name decl_type1
@@ -139,8 +146,11 @@ decl_type2 : L_BRACE list_attributes R_BRACE
 
 decl_enum : ENUM ID_CLASS L_BRACE list_enum_itens R_BRACE
 
-list_enum_itens : list_enum_itens COMMA ID_INSTANCE
-                | ID_INSTANCE
+list_enum_itens : list_enum_itens COMMA enum_item
+                | enum_item
+
+enum_item : ID_INSTANCE
+          | NUMBERED_CLASS
 ```
 
 ## Package e import
@@ -161,9 +171,9 @@ decl_genset1 : DISJOINT
 decl_genset2 : COMPLETE
              | empty
 
-decl_genset3 : WHERE list_id_class SPECIALIZES ID_CLASS
-             | L_BRACE GENERAL ID_CLASS SPECIFICS list_id_class R_BRACE
+decl_genset3 : WHERE list_id_class SPECIALIZES class_name
+             | L_BRACE GENERAL class_name SPECIFICS list_id_class R_BRACE
 
-list_id_class : list_id_class COMMA ID_CLASS
-              | ID_CLASS
+list_id_class : list_id_class COMMA class_name
+              | class_name
 ```

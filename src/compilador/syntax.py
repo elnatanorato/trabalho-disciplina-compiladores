@@ -7,7 +7,7 @@ from ply.lex import LexToken
 
 # Distingue o início de uma relação da cardinalidade opcional de um atributo.
 # O adaptador de tokens abaixo usa apenas o próximo operador, não quebras de linha.
-tokens = list(tokens) + ["RELATION_L_BRACKET"]
+tokens = list(tokens) + ["RELATION_L_BRACKET", "NUMBERED_CLASS"]
 
 
 def _located(p, node, index=1):
@@ -62,7 +62,7 @@ def p_instruction(p):
 # Regra que agrupa as partes da instrução de declaração de classe.
 def p_decl_class(p):
     """
-    decl_class : decl_class1 ID_CLASS decl_class2
+    decl_class : decl_class1 class_name decl_class2
     """
     p[0] = _located(p, ast.DeclClass(p[1], p[2], p[3][0], p[3][1], p[3][2]), 2)
 
@@ -97,13 +97,13 @@ def p_decl_class1(p):
 # Regra que abstrai os detalhes que o specializes é opcional.
 def p_decl_class2(p):
     """
-    decl_class2 : SPECIALIZES ID_CLASS decl_class3
+    decl_class2 : SPECIALIZES list_id_class decl_class3
                 | decl_class3
     """
     if len(p) == 4:
         p[0] = (p[2], p[3][0], p[3][1])
     else:
-        p[0] = (None, p[1][0], p[1][1])
+        p[0] = ([], p[1][0], p[1][1])
 
 
 # Regra que abstrai os detalhes das propriedades da declaração de classe.
@@ -240,7 +240,7 @@ def p_list_relations(p):
 # Regra que agrupar as partes da relação interna.
 def p_relation_in(p):
     """
-    relation_in : relation1 relation_cardinality relation2 cardinality ID_CLASS
+    relation_in : relation1 relation_cardinality relation2 cardinality class_name
     """
     p[0] = _located(p, ast.RelationIn(p[1], p[2], p[3], p[4], p[5]), 2)
 
@@ -248,7 +248,7 @@ def p_relation_in(p):
 # Regra que agrupar as partes da relação externa.
 def p_relation_out(p):
     """
-    relation_out : relation1 RELATION ID_CLASS relation_cardinality relation2 cardinality ID_CLASS
+    relation_out : relation1 RELATION class_name relation_cardinality relation2 cardinality class_name
     """
     p[0] = _located(p, ast.RelationOut(p[1], p[3], p[4], p[5], p[6], p[7]), 2)
 
@@ -301,7 +301,7 @@ def p_type(p):
          | DATE_TYPE
          | TIME_TYPE
          | DATETIME_TYPE
-          | ID_CLASS
+         | class_name
           | ID_TYPE
     """
     p[0] = p[1]
@@ -358,13 +358,21 @@ def p_decl_enum(p):
 # Regra que inicializa e adiciona as variantes do enum em um lista.
 def p_list_enum_itens(p):
     """
-    list_enum_itens : list_enum_itens COMMA ID_INSTANCE
-                    | ID_INSTANCE
+    list_enum_itens : list_enum_itens COMMA enum_item
+                    | enum_item
     """
     if len(p) == 4:
         p[0] = p[1] + [p[3]]
     else:
         p[0] = [p[1]]
+
+
+def p_enum_item(p):
+    """
+    enum_item : ID_INSTANCE
+              | NUMBERED_CLASS
+    """
+    p[0] = p[1]
 
 
 # Regra que trata a instrução de declaração de pacote.
@@ -412,8 +420,8 @@ def p_decl_genset2(p):
 # Regra que abstrai os detalhes das duas forma de escrever o genset.
 def p_decl_genset3(p):
     """
-    decl_genset3 : WHERE list_id_class SPECIALIZES ID_CLASS
-                 | L_BRACE GENERAL ID_CLASS SPECIFICS list_id_class R_BRACE
+    decl_genset3 : WHERE list_id_class SPECIALIZES class_name
+                 | L_BRACE GENERAL class_name SPECIFICS list_id_class R_BRACE
     """
     if len(p) == 5:
         p[0] = (p[4], p[2])
@@ -424,13 +432,21 @@ def p_decl_genset3(p):
 # Regra que inicializa e adiciona os nome de classes em uma lista.
 def p_list_id_class(p):
     """
-    list_id_class : list_id_class COMMA ID_CLASS
-                  | ID_CLASS
+    list_id_class : list_id_class COMMA class_name
+                  | class_name
     """
     if len(p) == 4:
         p[0] = p[1] + [p[3]]
     else:
         p[0] = [p[1]]
+
+
+def p_class_name(p):
+    """
+    class_name : ID_CLASS
+               | NUMBERED_CLASS
+    """
+    p[0] = p[1]
 
 
 # Regra vazia
@@ -455,7 +471,8 @@ def p_error(p):
     else:
         line, column = p.lineno, find_column(p.lexer.lexdata, p)
         code = "unexpected_token"
-        message = f"Token {p.value!r} inesperado ({p.type})."
+        token_type = "ID_INSTANCE" if p.type == "NUMBERED_CLASS" else p.type
+        message = f"Token {p.value!r} inesperado ({token_type})."
         expected = parser.action.get(parser.state, {})
         if "COLON" in expected:
             suggestion = "Verifique se falta ':' entre o nome e o tipo do atributo."
@@ -563,6 +580,12 @@ class _TokenStream:
         self.index = 0
         self.insertions = set()
         for index, token in enumerate(recognized):
+            # Um prefixo numerado de um identificador inválido não é um nome de classe.
+            if token.type == "ID_INSTANCE" and token.value[0].isupper():
+                end = token.lexpos + len(token.value)
+                following = source[end:end + 1]
+                if not (following.isascii() and (following.isalnum() or following == "_")):
+                    token.type = "NUMBERED_CLASS"
             if token.type != "L_BRACKET":
                 continue
             end = index + 1
